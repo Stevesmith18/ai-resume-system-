@@ -1,0 +1,6 @@
+{
+  "name": "AI Resume System",
+  "description": "A full-stack AI Resume Parsing, Job Matching, ATS Scoring, Candidate Ranking, and Career Recommendation Platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
