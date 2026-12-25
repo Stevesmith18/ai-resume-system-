@@ -531,6 +531,10 @@ function getCandidateFullText(profile: CandidateProfile): string {
 }
 
 // REST APIs
+app.get("/api/status", (req, res) => {
+  res.json({ aiReady: Boolean(process.env.GEMINI_API_KEY) });
+});
+
 app.get("/api/jobs", (req, res) => {
   res.json(initialJobs);
 });
@@ -611,7 +615,9 @@ async function getVectorSimilarity(resumeText: string, jdText: string): Promise<
 
 // 1. Resume Parsing API
 app.post("/api/resume/parse", async (req, res) => {
-  const { resumeText, fileData, mimeType } = req.body;
+  const { resumeText, fileData, mimeType, purpose } = req.body;
+  // The job form also uses this route to turn a short request into job details
+  const isJobRequest = purpose === "job";
   
   if (!resumeText && !fileData) {
     return res.status(400).json({ error: "Missing resume details. Please upload a file or paste content." });
@@ -645,12 +651,14 @@ app.post("/api/resume/parse", async (req, res) => {
       model: "gemini-3.5-flash",
       contents: promptInput,
       config: {
-        systemInstruction: "You are an expert recruitment parser system. Analyze the raw resume content and return high-quality structured JSON strictly matching the requested schema. Ensure all fields are fully populated based on logical inferences (do not leave name, skills, or experience empty). If any text fields are completely missing, provide appropriate generic values.",
+        systemInstruction: isJobRequest
+          ? "You are an expert recruitment system. Draft a job description from the request and return structured JSON strictly matching the requested schema. Put the job title in name, the required skills in skills, and one responsibility in the description of each experience entry."
+          : "You are an expert recruitment parser system. Extract the details from the resume and return structured JSON strictly matching the requested schema. Only include information that is stated in the resume. Never guess, infer or invent details. If something is missing, use an empty string or an empty array.",
         responseMimeType: "application/json",
         responseSchema: {
           type: Type.OBJECT,
           properties: {
-            name: { type: Type.STRING, description: "Candidate's full name. If completely empty, make a high-quality name guess." },
+            name: { type: Type.STRING, description: isJobRequest ? "Job title." : "Candidate's full name as written in the resume. Empty if not stated." },
             email: { type: Type.STRING, description: "Email address. Default to empty." },
             phone: { type: Type.STRING, description: "Phone number. Default to empty." },
             skills: { type: Type.ARRAY, items: { type: Type.STRING }, description: "Array of technical, programming, tools, soft skills." },
@@ -703,10 +711,14 @@ app.post("/api/resume/parse", async (req, res) => {
     const parsedJsonText = response.text?.trim() || "{}";
     const profile: CandidateProfile = JSON.parse(parsedJsonText);
     
-    // Add to in-memory candidates
-    const alreadyExists = candidates.some(c => c.name.toLowerCase() === profile.name.toLowerCase());
-    if (!alreadyExists) {
-      candidates.push(profile);
+    if (!isJobRequest) {
+      profile.name = profile.name?.trim() || "Unnamed candidate";
+
+      // Add to in-memory candidates
+      const alreadyExists = candidates.some(c => c.name.toLowerCase() === profile.name.toLowerCase());
+      if (!alreadyExists) {
+        candidates.push(profile);
+      }
     }
     
     res.json(profile);

@@ -34,6 +34,7 @@ import {
   Maximize2
 } from "lucide-react";
 import { CandidateProfile, JobDescription, MatchResult, ATSScoreBreakdown, SkillGap, CareerRecommendation, LearningCourse } from "./types";
+import { readResumeText } from "./basicReader";
 
 export default function App() {
   // Navigation & Tabs
@@ -93,7 +94,22 @@ export default function App() {
     fetchJobs();
     fetchCandidates();
     fetchMatches();
+    fetchStatus();
   }, []);
+
+  // Ask the server whether a Gemini key is set, so the page shows the right mode
+  const fetchStatus = async () => {
+    try {
+      const res = await fetch("/api/status");
+      if (res.ok) {
+        const { aiReady } = await res.json();
+        setSystemMode(aiReady ? "Real AI (Server)" : "Local Logical Fallback");
+        setShowKeyWarning(!aiReady);
+      }
+    } catch (err) {
+      console.error("Failed to load server status:", err);
+    }
+  };
 
   const fetchJobs = async () => {
     try {
@@ -239,14 +255,7 @@ export default function App() {
 
       const data = await res.json();
       if (!res.ok) {
-        // If server failed (e.g. key missing), fall back gracefully to local parser
-        if (data.error && data.error.includes("GEMINI_API_KEY")) {
-          setSystemMode("Local Logical Fallback");
-          setShowKeyWarning(true);
-          runLocalResumeParser(text || "Uploaded Document Content");
-        } else {
-          throw new Error(data.error || "Failed to parse document");
-        }
+        throw new Error(data.error || "Failed to parse document");
       } else {
         setSystemMode("Real AI (Server)");
         // Add or replace candidate
@@ -258,67 +267,28 @@ export default function App() {
         setEditedProfile(data);
       }
     } catch (err: any) {
-      console.warn("Server parse failed, falling back to client-side heuristics...", err);
-      setSystemMode("Local Logical Fallback");
-      runLocalResumeParser(text || "Uploaded Document content text mockup");
+      console.warn("Server parse failed, falling back to the basic reader...", err);
+      readWithoutAI(text, String(err?.message).includes("GEMINI_API_KEY"));
     } finally {
       setIsParsing(false);
       setLatency(Math.max(15, Date.now() - startTime));
     }
   };
 
-  // Client-Side Logical Heuristics Resume Parser (Anti-crash / Key missing backup)
-  const runLocalResumeParser = (rawText: string) => {
-    // Basic extraction heuristics
-    const skillsList = ["Python", "JavaScript", "TypeScript", "React", "Node.js", "Express", "FastAPI", "SQL", "PostgreSQL", "Docker", "Kubernetes", "AWS", "Google Cloud", "PyTorch", "TensorFlow", "Scikit-learn", "Git", "Pandas", "Tailwind CSS", "Vite"];
-    const foundSkills = skillsList.filter(skill => new RegExp(`\\b${skill}\\b`, "i").test(rawText));
-    if (foundSkills.length === 0) {
-      foundSkills.push("Python", "SQL", "Git", "Docker"); // Default starter skills
+  // Basic reader for when Gemini is not available. It never fills in missing details.
+  const readWithoutAI = (rawText: string, keyMissing: boolean) => {
+    setSystemMode("Local Logical Fallback");
+    if (keyMissing) setShowKeyWarning(true);
+    const reason = keyMissing ? "No Gemini API key is set" : "The AI request failed";
+
+    if (!rawText.trim()) {
+      setUploadedFileName("");
+      setParseError(`${reason}, so PDF and Word files cannot be read. Paste the resume text or upload a .txt file instead.`);
+      return;
     }
 
-    // Try finding email
-    const emailMatch = rawText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-    const email = emailMatch ? emailMatch[0] : "john.applicant@engineering.io";
-
-    // Try finding phone
-    const phoneMatch = rawText.match(/(?:\+?\d{1,3}[- ]?)?\(?\d{3}\)?[- ]?\d{3}[- ]?\d{4}/);
-    const phone = phoneMatch ? phoneMatch[0] : "+1 (555) 234-5678";
-
-    // Try finding Name from first lines
-    const lines = rawText.split("\n").map(l => l.trim()).filter(l => l.length > 0);
-    const name = (lines.length > 0 && lines[0].length < 30) ? lines[0] : "Jonathan Doe";
-
-    const localProfile: CandidateProfile = {
-      name,
-      email,
-      phone,
-      skills: foundSkills,
-      education: [
-        {
-          degree: "B.S. in Computer Science & Engineering",
-          institution: rawText.includes("Stanford") ? "Stanford University" : "State University of Technology",
-          year: "2018 - 2022",
-          gpa: "3.8"
-        }
-      ],
-      experience: [
-        {
-          role: "Software Developer",
-          company: "Nexus Digital Systems",
-          duration: "2022 - Present",
-          description: `Worked closely with cross-functional product leads to ship scalable solutions. Optimized SQL search performance and integrated ${foundSkills.slice(0, 3).join(", ")} pipelines.`
-        }
-      ],
-      projects: [
-        {
-          title: "Adaptive Data Flow Service",
-          description: "Designed a multi-threaded data ingest queue supporting highly parallel tasks and real-time visualization.",
-          technologies: foundSkills.slice(0, 4)
-        }
-      ],
-      certifications: ["AWS Certified Cloud Practitioner"],
-      achievements: ["Winner of Local Hackathon 2023", "Lead software architecture committee member"]
-    };
+    const localProfile = readResumeText(rawText);
+    setParseError(`${reason}, so this resume was read with simple text rules. Only details found in the text are shown. Please check them.`);
 
     setCandidates(prev => {
       const filtered = prev.filter(c => c.name.toLowerCase() !== localProfile.name.toLowerCase());
@@ -417,6 +387,16 @@ export default function App() {
       });
     }
 
+    // Only say things that can be checked against the profile
+    const strengths: string[] = [];
+    if (matching.length > 0) strengths.push(`Has ${matching.length} of the ${activeJob.skills.length} required skills: ${matching.join(", ")}.`);
+    if (selectedCandidate.experience.length > 0) strengths.push("Lists work experience.");
+    if (selectedCandidate.projects.length > 0) strengths.push("Lists projects.");
+    const weaknesses: string[] = [];
+    if (missing.length > 0) weaknesses.push(`These required skills were not found: ${missing.join(", ")}.`);
+    if (selectedCandidate.experience.length === 0) weaknesses.push("No work experience was found.");
+    if (selectedCandidate.projects.length === 0) weaknesses.push("No projects were found.");
+
     const localMatch: MatchResult = {
       id: `match-local-${Date.now()}`,
       candidateId: selectedCandidate.name,
@@ -432,8 +412,10 @@ export default function App() {
         similarityScore: similarityPercent
       },
       explainableAI: [
-        { feature: "Direct Skill Matches", impact: Math.round(skillMatchScore * 0.15), type: "positive", description: `Matched skills: ${matching.slice(0, 3).join(", ")}` },
-        { feature: "Formatting Quality", impact: 8, type: "positive", description: "Standard contact coordinates parsed correctly." },
+        { feature: "Direct Skill Matches", impact: Math.round(skillMatchScore * 0.15), type: "positive", description: matching.length > 0 ? `Matched skills: ${matching.slice(0, 3).join(", ")}` : "No required skills were found." },
+        ...(selectedCandidate.email && selectedCandidate.phone
+          ? [{ feature: "Contact Details", impact: 8, type: "positive" as const, description: "An email address and phone number were found." }]
+          : []),
         ...missing.map(m => ({
           feature: `Missing ${m}`,
           impact: -6,
@@ -442,16 +424,8 @@ export default function App() {
         }))
       ],
       feedback: {
-        strengths: [
-          `Great alignment with basic tools including ${matching.slice(0, 3).join(", ")}.`,
-          "Clear, logical resume sections with structured information.",
-          "Strong project definitions showing practical application."
-        ],
-        weaknesses: missing.length > 0 ? [
-          `Lacks clear evidence of ${missing.slice(0, 2).join(", ")}.`,
-          "Requires a deeper look into modern pipeline environments.",
-          "Alternative framework profiles could be expanded."
-        ] : ["None detected! Candidate is exceptionally well-suited."],
+        strengths: strengths.length > 0 ? strengths : ["No matching skills or experience were found in the resume."],
+        weaknesses: weaknesses.length > 0 ? weaknesses : ["No missing skills were found."],
         recommendations: [
           "Include bulleted metrics outlining performance impacts on projects.",
           "Complete a targeted project implementing missing tech stack.",
@@ -540,6 +514,7 @@ export default function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          purpose: "job",
           resumeText: `Generate a structured Job Description JSON for this request:\n\n${newJobRawText}`
         })
       });
@@ -607,8 +582,12 @@ Projects: Customer Churn Predictor with Scikit-learn yielding 89% precision.`
   // Edit parsed Profile save
   const saveCandidateProfile = () => {
     if (!editedProfile) return;
-    setCandidates(prev => prev.map(c => c.name === editedProfile.name ? editedProfile : c));
-    setSelectedCandidate(editedProfile);
+    const saved = {
+      ...editedProfile,
+      experience: editedProfile.experience.filter(e => (e.role + e.company + e.description).trim().length > 0)
+    };
+    setCandidates(prev => prev.map(c => c.name === selectedCandidate?.name ? saved : c));
+    setSelectedCandidate(saved);
     setIsEditingProfile(false);
   };
 
@@ -727,7 +706,7 @@ Projects: Customer Churn Predictor with Scikit-learn yielding 89% precision.`
           {activeJob && (
             <div class="flex flex-col gap-4">
               <div>
-                <label class="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Target Skills (Embeddings)</label>
+                <label class="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Target Skills</label>
                 <div class="mt-3 space-y-3">
                   {activeJob.skills.slice(0, 5).map((skill, index) => (
                     <div key={skill} class="space-y-1">
@@ -763,11 +742,13 @@ Projects: Customer Churn Predictor with Scikit-learn yielding 89% precision.`
           <div class="mt-auto p-4 rounded-xl bg-slate-900 text-white shadow-sm">
             <p class="text-[9px] uppercase font-bold text-indigo-300 tracking-wider mb-2">NLP Matching Engine</p>
             <div class="flex items-center gap-2">
-              <div class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></div>
-              <span class="text-xs font-mono text-slate-300">BERT-L32 Pipeline Active</span>
+              <div class={`w-2 h-2 rounded-full ${systemMode.includes("Real") ? "bg-emerald-400" : "bg-amber-400"} animate-pulse`}></div>
+              <span class="text-xs font-mono text-slate-300">{systemMode.includes("Real") ? "Gemini embeddings" : "Basic skill matching"}</span>
             </div>
             <p class="text-[10px] text-slate-400 mt-2 font-light leading-relaxed">
-              Resumes are embedded as dense 768-dimensional vectors and matched against the job schema via semantic cosine similarity.
+              {systemMode.includes("Real")
+                ? "Resumes and jobs are converted to embeddings and compared with cosine similarity."
+                : "Gemini is not available, so resumes and jobs are compared by their skill lists."}
             </p>
           </div>
         </aside>
@@ -859,6 +840,14 @@ Projects: Customer Churn Predictor with Scikit-learn yielding 89% precision.`
                 </div>
               </div>
 
+              {parseError && (
+                <div id="parse-notice" role="status" class="flex items-start gap-2 px-4 py-3 bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-xl shrink-0">
+                  <AlertCircle size={14} class="shrink-0 mt-0.5" />
+                  <span class="flex-1">{parseError}</span>
+                  <button onClick={() => setParseError(null)} class="font-bold hover:underline">Dismiss</button>
+                </div>
+              )}
+
               {/* Dynamic bottom area: Parser Output & ATS Match Result */}
               {selectedCandidate ? (
                 <div class="flex-1 grid grid-cols-1 lg:grid-cols-2 gap-6 overflow-hidden min-h-0">
@@ -872,7 +861,7 @@ Projects: Customer Churn Predictor with Scikit-learn yielding 89% precision.`
                         </div>
                         <div>
                           <h3 class="font-bold text-slate-900 text-base">{selectedCandidate.name}</h3>
-                          <p class="text-xs text-slate-500">{selectedCandidate.email} • {selectedCandidate.phone}</p>
+                          <p class="text-xs text-slate-500">{[selectedCandidate.email, selectedCandidate.phone].filter(Boolean).join(" • ") || "No contact details found"}</p>
                         </div>
                       </div>
                       <div class="flex gap-2">
@@ -944,7 +933,7 @@ Projects: Customer Churn Predictor with Scikit-learn yielding 89% precision.`
                             <label class="font-bold text-slate-500">Experience Brief (Roles & Descriptions)</label>
                             <textarea 
                               rows={4}
-                              value={editedProfile.experience.map(e => `${e.role} at ${e.company} (${e.duration}):\n${e.description}`).join("\n\n")} 
+                              value={editedProfile.experience.map(e => (e.role || e.company || e.duration) ? `${e.role} at ${e.company} (${e.duration}):\n${e.description}` : e.description).join("\n\n")} 
                               onChange={(e) => {
                                 // Simple string split representation to prevent editing block crashes
                                 const blocks = e.target.value.split("\n\n");
@@ -955,10 +944,10 @@ Projects: Customer Churn Predictor with Scikit-learn yielding 89% precision.`
                                   
                                   const metaMatch = header.match(/(.+?)\s+at\s+(.+?)\s*\((.+?)\)/);
                                   return {
-                                    role: metaMatch ? metaMatch[1].trim() : "Developer",
-                                    company: metaMatch ? metaMatch[2].trim() : "Tech Solutions",
-                                    duration: metaMatch ? metaMatch[3].trim() : "2022",
-                                    description: desc.trim() || header
+                                    role: metaMatch ? metaMatch[1].trim() : "",
+                                    company: metaMatch ? metaMatch[2].trim() : "",
+                                    duration: metaMatch ? metaMatch[3].trim() : "",
+                                    description: metaMatch ? desc : b
                                   };
                                 });
                                 setEditedProfile({ ...editedProfile, experience: expList });
@@ -991,6 +980,7 @@ Projects: Customer Churn Predictor with Scikit-learn yielding 89% precision.`
                           <div>
                             <h4 class="font-bold text-slate-400 uppercase text-[9px] tracking-wider mb-2">Education Background</h4>
                             <div class="space-y-2">
+                              {selectedCandidate.education.length === 0 && <p class="text-slate-400 italic">Not found in the resume.</p>}
                               {selectedCandidate.education.map((edu, idx) => (
                                 <div key={idx} class="p-3 bg-slate-50 rounded-xl border border-slate-100">
                                   <div class="flex justify-between font-bold text-slate-800">
@@ -1010,6 +1000,7 @@ Projects: Customer Churn Predictor with Scikit-learn yielding 89% precision.`
                           <div>
                             <h4 class="font-bold text-slate-400 uppercase text-[9px] tracking-wider mb-2">Employment History</h4>
                             <div class="space-y-3">
+                              {selectedCandidate.experience.length === 0 && <p class="text-slate-400 italic">Not found in the resume.</p>}
                               {selectedCandidate.experience.map((exp, idx) => (
                                 <div key={idx} class="border-l-2 border-indigo-100 pl-4 space-y-1 py-1">
                                   <div class="flex justify-between font-bold text-slate-800 text-xs">
@@ -1017,7 +1008,7 @@ Projects: Customer Churn Predictor with Scikit-learn yielding 89% precision.`
                                     <span class="text-slate-400 font-medium">{exp.duration}</span>
                                   </div>
                                   <div class="text-[11px] font-semibold text-indigo-600">{exp.company}</div>
-                                  <p class="text-slate-500 leading-relaxed text-[11px] mt-1">{exp.description}</p>
+                                  <p class="text-slate-500 leading-relaxed text-[11px] mt-1 whitespace-pre-line">{exp.description}</p>
                                 </div>
                               ))}
                             </div>
@@ -1031,7 +1022,7 @@ Projects: Customer Churn Predictor with Scikit-learn yielding 89% precision.`
                                 {selectedCandidate.projects.map((proj, idx) => (
                                   <div key={idx} class="p-3 bg-slate-50 border border-slate-100 rounded-xl">
                                     <div class="font-bold text-slate-800 text-[11px]">{proj.title}</div>
-                                    <p class="text-slate-500 text-[10px] mt-1 leading-normal">{proj.description}</p>
+                                    <p class="text-slate-500 text-[10px] mt-1 leading-normal whitespace-pre-line">{proj.description}</p>
                                     <div class="flex flex-wrap gap-1 mt-2">
                                       {proj.technologies.map(t => (
                                         <span key={t} class="bg-indigo-50/50 text-indigo-600 px-1.5 py-0.5 rounded text-[9px]">{t}</span>
@@ -1140,7 +1131,7 @@ Projects: Customer Churn Predictor with Scikit-learn yielding 89% precision.`
                           {/* Explainable AI Impact Chart */}
                           <div>
                             <div class="flex justify-between items-center mb-2">
-                              <h4 class="font-bold text-slate-400 uppercase text-[9px] tracking-wider">Explainable AI Feature Impact (SHAP)</h4>
+                              <h4 class="font-bold text-slate-400 uppercase text-[9px] tracking-wider">What Affected the Score</h4>
                               <span class="text-[10px] font-mono text-slate-400">Total Similarity: {activeMatchResult.atsScore.similarityScore}%</span>
                             </div>
                             <div class="space-y-2 bg-slate-50/50 p-3 rounded-xl border border-slate-100">
@@ -1224,7 +1215,7 @@ Projects: Customer Churn Predictor with Scikit-learn yielding 89% precision.`
                           <div class="p-4 bg-slate-50 border border-slate-200 rounded-xl relative">
                             <span class="absolute top-2 left-2 text-3xl font-serif text-slate-300 leading-none">“</span>
                             <div class="pl-4">
-                              <h5 class="text-[10px] font-bold text-indigo-600 uppercase tracking-wider mb-2">LLM Recruiter Feedback Transcript</h5>
+                              <h5 class="text-[10px] font-bold text-indigo-600 uppercase tracking-wider mb-2">Recruiter Feedback</h5>
                               <div class="space-y-2 text-slate-600">
                                 <div>
                                   <span class="font-bold text-slate-700">Strengths:</span>
@@ -1484,7 +1475,7 @@ Projects: Customer Churn Predictor with Scikit-learn yielding 89% precision.`
                     <div class="md:col-span-2 bg-white rounded-2xl border border-slate-200 p-6 flex flex-col overflow-hidden shadow-sm">
                       <div class="mb-4">
                         <h3 class="text-base font-bold text-slate-900">Rank List for "{activeJob?.title}"</h3>
-                        <p class="text-xs text-slate-500">All parsed profiles sorted dynamically by Semantic Vector Jaccard Similarity.</p>
+                        <p class="text-xs text-slate-500">All candidates, sorted by their overall score for this job.</p>
                       </div>
 
                       <div class="flex-1 overflow-y-auto space-y-3">
@@ -1509,7 +1500,7 @@ Projects: Customer Churn Predictor with Scikit-learn yielding 89% precision.`
                                   <div>
                                     <h4 class="font-bold text-slate-800 text-sm">{cand.name}</h4>
                                     <p class="text-[10px] text-slate-400 font-medium">
-                                      {cand.experience[0]?.role || "Technical Lead"} at {cand.experience[0]?.company || "Startup"}
+                                      {[cand.experience[0]?.role, cand.experience[0]?.company].filter(Boolean).join(" at ") || "No job title found"}
                                     </p>
                                   </div>
                                 </div>
@@ -1748,11 +1739,9 @@ Projects: Customer Churn Predictor with Scikit-learn yielding 89% precision.`
       <footer id="app-footer" class="h-10 bg-slate-50 border-t border-slate-200 flex items-center px-8 text-[10px] text-slate-400 shrink-0 z-10">
         <div class="flex-1 flex gap-6">
           <span>Pipeline Latency: <span class="text-slate-600 font-semibold">{latency}ms</span></span>
-          <span>Embeddings: <span class="text-slate-600 font-semibold">768-dim MPNet Vector</span></span>
-          <span>Database Tier: <span class="text-slate-600 font-semibold">PostgreSQL In-Memory Vector Cache</span></span>
-          <span>Local Clock (UTC): <span class="text-slate-600 font-semibold">2026-07-12 11:27 UTC</span></span>
+          <span>Matching: <span class="text-slate-600 font-semibold">{systemMode.includes("Real") ? "Gemini embeddings" : "Skill lists"}</span></span>
+          <span>Storage: <span class="text-slate-600 font-semibold">In memory (cleared on restart)</span></span>
         </div>
-        <div>Ver 1.4.2 // Production Build // Stable</div>
       </footer>
 
     </div>

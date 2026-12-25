@@ -58,14 +58,18 @@ On Windows, if PowerShell blocks `npm`, use `npm.cmd` instead.
 
 ### Without an API key
 
-The app still opens with the sample candidates and their saved results. Any resume you add, including the "Quick fill" samples, goes through a simple keyword-based fallback, and the app shows "Local Logical Fallback".
+The app still opens with the sample candidates and their saved results. Any resume you add, including the "Quick fill" samples, is read with simple text rules, and the app shows "Local Logical Fallback". The same happens if a Gemini request fails.
 
-**The fallback is only for trying out the interface.** It looks for a name, email, phone number and a fixed list of skills, then fills in education, work experience, projects and awards with placeholder text that does not come from the resume. The same fallback runs if a Gemini request fails.
+- Only details found in the text are shown. Missing sections say "Not found in the resume."
+- It works best when the resume has clear headings such as Skills, Education and Experience.
+- PDF and Word files need Gemini. Without it, paste the text or upload a `.txt` file.
+- Scores come from comparing the two skill lists. The suggested roles and courses are generic examples, not real course listings.
 
 ## Limitations
 
 - **Scores are AI estimates.** Gemini writes the scores and their explanations, so they can vary between runs. They have not been checked against real hiring decisions and should not be used to make them.
-- **Some on-screen labels are inaccurate.** The interface mentions BERT, MPNet, SHAP and PostgreSQL. The app uses none of them: embeddings and explanations come from Gemini, and there is no database.
+- **AI can misread a resume.** Gemini is told to use only what the resume says, but the profile should still be checked.
+- **The similarity score has a default.** If the embedding request fails while the rest of the match succeeds, the server uses 75% as a placeholder.
 - **Nothing is saved.** Candidates, jobs and results are kept in memory and are lost when the server restarts.
 - **There is no login**, so the app is not ready to be put online with real people's data.
 - **Resumes are sent to Google** when an API key is set. Use sample resumes for testing.
@@ -75,6 +79,7 @@ The app still opens with the sample candidates and their saved results. Any resu
 | File | Purpose |
 | --- | --- |
 | `server.ts` | Express server, Gemini calls, similarity calculation and sample data |
-| `src/App.tsx` | The full interface and the no-key fallback |
+| `src/App.tsx` | The interface, and matching without Gemini |
+| `src/basicReader.ts` | Reads resume text without Gemini |
 | `src/types.ts` | Shared data types |
 | `.env.example` | Example environment settings |
